@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>冰壶双人对战</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:linear-gradient(180deg,#0b2a4a,#123f6b);color:#fff;min-height:100vh;display:flex;flex-direction:column;align-items:center;padding:10px}
+h1{font-size:22px;margin:4px 0}
+.hud{display:flex;gap:14px;font-size:14px;background:rgba(255,255,255,.12);padding:6px 14px;border-radius:20px;margin-bottom:8px}
+canvas{background:linear-gradient(180deg,#dff3ff,#bfe6ff);border-radius:14px;box-shadow:0 8px 30px rgba(0,0,0,.4);touch-action:none;max-width:96vw;display:block}
+.stage{position:relative;width:min(440px,96vw)}
+.stage canvas{width:100%;height:auto}
+.stones-ui{position:absolute;bottom:10px;display:grid;grid-template-columns:repeat(5,22px);gap:5px;padding:7px;background:rgba(11,42,74,.55);border:1px solid rgba(255,255,255,.35);border-radius:12px;backdrop-filter:blur(3px);pointer-events:none;z-index:2}
+.stones-ui.left{left:10px}.stones-ui.right{right:10px}
+.stones-ui .cap{grid-column:1/-1;font-size:11px;font-weight:700;text-align:center;line-height:1}
+.mini{position:relative;width:22px;height:22px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#fff,#c7dbe8 55%,#8fb0c4);box-shadow:0 2px 4px rgba(0,0,0,.35),inset 0 -3px 5px rgba(0,0,0,.18);transition:opacity .3s,filter .3s,transform .3s}
+.mini:before{content:"";position:absolute;inset:5px;border-radius:50%;background:var(--c);box-shadow:inset 0 1px 2px rgba(255,255,255,.7)}
+.mini:after{content:"";position:absolute;left:4px;right:4px;top:9px;height:4px;border-radius:2px;background:rgba(255,255,255,.92);box-shadow:0 1px 1px rgba(0,0,0,.25)}
+.mini.red{--c:#c62828}.mini.blue{--c:#1565c0}
+.mini.used{opacity:.28;filter:grayscale(1);transform:scale(.82)}
+.panel{width:min(440px,96vw);margin-top:10px;background:rgba(255,255,255,.12);border-radius:12px;padding:10px 14px}
+.bar{height:14px;background:rgba(255,255,255,.25);border-radius:7px;overflow:hidden;margin:4px 0 8px}
+.fill{height:100%;width:0;background:linear-gradient(90deg,#37d67a,#ffd93d,#ff6b6b)}
+#sweepFill{background:linear-gradient(90deg,#4fc3f7,#fff)}
+label{font-size:13px}input[type=range]{width:100%}
+button{background:#ff8c42;color:#fff;border:0;padding:10px 22px;border-radius:24px;font-size:16px;font-weight:700;margin:6px 4px;cursor:pointer}
+button:active{transform:scale(.96)}
+#msg{min-height:22px;font-size:15px;font-weight:600;color:#ffe082;text-align:center;margin-top:4px}
+.tip{font-size:12px;opacity:.85;text-align:center;margin-top:4px;line-height:1.6}
+</style></head><body>
+<h1>🥌 冰壶双人对战</h1>
+<div class="hud"><span style="color:#ff8a80">🔴 红队 <b id="score0">0</b> 分 · 剩 <b id="left0">5</b></span><span id="turn">🔴 红队投壶</span><span style="color:#82b1ff">🔵 蓝队 <b id="score1">0</b> 分 · 剩 <b id="left1">5</b></span></div>
+<div class="stage"><canvas id="c" width="440" height="560"></canvas><div class="stones-ui left" id="stones0" aria-label="红队剩余冰壶"></div><div class="stones-ui right" id="stones1" aria-label="蓝队剩余冰壶"></div></div>
+<div id="msg">点击赛道设定目标，按住蓄力，松手投壶！</div>
+<div class="panel">
+<label>蓄力 <span id="powTxt">0</span></label><div class="bar"><div class="fill" id="powFill"></div></div>
+<label>擦冰减阻</label><div class="bar"><div class="fill" id="sweepFill"></div></div>
+<label>旋转 <span id="spinTxt">0</span>（左旋 ← → 右旋）</label>
+<input type="range" id="spin" min="-100" max="100" value="0">
+<div style="text-align:center"><button id="chargeBtn">按住蓄力</button><button id="restart">重新开始</button></div>
+<div class="tip">点击位置设定目标（红十字）· 按住蓄力，蓄力中移动可调整方向，松手投出<br>投出后在壶前方快速来回擦拭冰面可减小阻力、滑得更远更直 · 双人轮流一人一投，红蓝各5壶，越近圆心分越高（10/7/4/2），撞动对方壶会实时改变比分</div>
+</div>
+<script>
+var cv=document.getElementById('c'),ctx=cv.getContext('2d');
+var W=440,H=560,house={x:220,y:110},start={x:220,y:500};
+var stones=[],cur=null,target={x:220,y:110},charging=false,power=0,powDir=1;
+var scores=[0,0],lefts=[5,5],turn=0,over=false,sweep=0,lastSweep=null,trail=[];
+var winText='',winAt=0,fireworks=[],fwTimer=0;
+var lastT=0,acc=0,STEP=0.25,renderAlpha=1,frameDt=1; // STEP=1/240秒固定物理步(以1/60帧为单位)
+function $(id){return document.getElementById(id)}
+function msg(t){$('msg').textContent=t}
+var stonesUICache='';
+function stonesUI(){var key=lefts[0]+','+lefts[1];if(key===stonesUICache)return;stonesUICache=key;[0,1].forEach(function(t){var el=$('stones'+t),html='<div class="cap" style="color:'+(t===0?'#ff8a80':'#82b1ff')+'">'+(t===0?'🔴 红队':'🔵 蓝队')+' ×'+lefts[t]+'</div>';for(var i=0;i<5;i++)html+='<span class="mini '+(t===0?'red':'blue')+(i<lefts[t]?'':' used')+'"></span>';el.innerHTML=html})}
+var hudCache={};function setText(id,v){if(hudCache[id]!==v){hudCache[id]=v;$(id).textContent=v}}
+function hud(){stonesUI();setText('score0',scores[0]);setText('score1',scores[1]);setText('left0',lefts[0]);setText('left1',lefts[1]);setText('turn',over?'🏁 比赛结束':(turn===0?'🔴 红队投壶':'🔵 蓝队投壶'));$('powFill').style.width=power+'%';setText('powTxt',Math.round(power));$('sweepFill').style.width=(sweep*100)+'%';setText('spinTxt',$('spin').value)}
+function newStone(){cur={x:start.x,y:start.y,px:start.x,py:start.y,vx:0,vy:0,r:16,moving:false,spin:0,team:turn};
+ // 出生点被旧壶占住时只挪新壶找空位，不扰动旧壶、也不叠放
+ if(stones.some(function(s){return Math.hypot(s.x-cur.x,s.y-cur.y)<s.r+cur.r})){
+  outer:for(var rad=34;rad<=170;rad+=17)for(var a=0;a<16;a++){var x=start.x+Math.cos(a/16*6.283)*rad,y=start.y+Math.sin(a/16*6.283)*rad*0.55;
+   if(x<cur.r||x>W-cur.r||y<cur.r||y>H-cur.r)continue;
+   if(!stones.some(function(s){return Math.hypot(s.x-x,s.y-y)<s.r+cur.r+1})){cur.x=x;cur.y=y;break outer}}}cur.px=cur.x;cur.py=cur.y}
+function reset(){stones=[];scores=[0,0];lefts=[5,5];turn=0;over=false;winText='';fireworks=[];power=0;sweep=0;target={x:220,y:110};newStone();msg('🔴 红队先投：点击设定目标，按住蓄力，松手投壶！');hud()}
+function scoreOf(s){var d=Math.hypot(s.x-house.x,s.y-house.y);if(d<=28)return 10;if(d<=48)return 7;if(d<=75)return 4;if(d<=105)return 2;return 0}
+function shoot(){if(!cur||cur.moving||over)return;stones.forEach(function(s){s.vx=0;s.vy=0});var p=Math.max(18,power),dx=target.x-cur.x,dy=target.y-cur.y,d=Math.hypot(dx,dy)||1,sp=2+p/100*9;cur.vx=dx/d*sp;cur.vy=dy/d*sp;cur.spin=$('spin').value/100;cur.moving=true;cur.px=cur.x;cur.py=cur.y;acc=0;power=0;msg('投出！在壶前方快速擦拭冰面减阻！');hud()}
+function recount(){scores=[0,0];stones.forEach(function(s){scores[s.team]+=scoreOf(s)})}
+function settle(){cur.vx=0;cur.vy=0;cur.px=cur.x;cur.py=cur.y;stones.forEach(function(s){s.vx=0;s.vy=0;s.px=s.x;s.py=s.y});var team=cur.team;stones.push(cur);lefts[team]--;recount();var s=scoreOf(cur);
+ if(lefts[0]<=0&&lefts[1]<=0){over=true;cur=null;winText=scores[0]>scores[1]?'红队获胜':scores[1]>scores[0]?'蓝队获胜':'平局';winAt=Date.now();fireworks=[];fwTimer=0;var g=scores[0]>scores[1]?'🏆 🔴 红队获胜！':scores[1]>scores[0]?'🏆 🔵 蓝队获胜！':'🤝 平局！';msg('比赛结束！红队 '+scores[0]+' : '+scores[1]+' 蓝队 '+g)}
+ else{turn=1-team;msg((team===0?'🔴 红队':'🔵 蓝队')+'本壶 '+s+' 分！比分 '+scores[0]+':'+scores[1]+'，轮到'+(turn===0?'🔴 红队':'🔵 蓝队'));newStone()}sweep=0;hud()}
+function clampWalls(s,bounce){
+ // 墙壁：低速撞墙不反弹（避免贴墙抖动），高速才按比例反弹
+ function hit(axis,dir){var v=s[axis];if(!bounce){s[axis]=0;return}
+  var sp=Math.abs(v);if(sp<0.35){s[axis]=0}else{s[axis]=dir*sp*(0.45+0.3*Math.min(1,sp/6))}}
+ if(s.x<s.r){s.x=s.r;if(s.vx<0)hit('vx',1)}if(s.x>W-s.r){s.x=W-s.r;if(s.vx>0)hit('vx',-1)}
+ if(s.y<s.r){s.y=s.r;if(s.vy<0)hit('vy',1)}if(s.y>H-s.r){s.y=H-s.r;if(s.vy>0)hit('vy',-1)}}
+// 所有壶两两碰撞：位置分离（不重叠）+ 等质量动量传递；
+// 恢复系数随撞击速度平滑变化（轻碰不弹、重撞才弹），位置修正带容差渐进分离，避免抖动
+function resolveCollisions(all,withImpulse){
+ for(var iter=0;iter<4;iter++){var any=false;
+  for(var i=0;i<all.length;i++)for(var j=i+1;j<all.length;j++){var a=all[i],b=all[j];
+   var dx=b.x-a.x,dy=b.y-a.y,min=a.r+b.r,d2=dx*dx+dy*dy;
+   if(d2>=(min-0.02)*(min-0.02))continue;any=true;
+   var d=Math.sqrt(d2),nx,ny;
+   if(d>0.0001){nx=dx/d;ny=dy/d}else{var ang=(i*2.399+j*1.7)%6.283;nx=Math.cos(ang);ny=Math.sin(ang);d=0}
+   var push=Math.max(0,(min-d-0.02))*0.35;a.x-=nx*push;a.y-=ny*push;b.x+=nx*push;b.y+=ny*push;
+   if(withImpulse){var rvn=(b.vx-a.vx)*nx+(b.vy-a.vy)*ny;
+    if(rvn<-0.02){var rest=0.25+0.65*Math.min(1,-rvn/5); // 轻碰0.25→重撞0.9，平滑过渡
+     var imp=-(1+rest)*rvn/2;a.vx-=imp*nx;a.vy-=imp*ny;b.vx+=imp*nx;b.vy+=imp*ny;
+     // 切向微摩擦：撞后滑动更顺、不打转乱窜
+     var tx=-ny,ty=nx,rvt=(b.vx-a.vx)*tx+(b.vy-a.vy)*ty,ft=-rvt*0.015;
+     a.vx-=ft*tx;a.vy-=ft*ty;b.vx+=ft*tx;b.vy+=ft*ty}}}
+  all.forEach(function(s){clampWalls(s,false)});
+  if(!any)break}}
+function physicsStep(h){if(!cur||!cur.moving)return false;var all=stones.concat([cur]);
+ // 摩擦/弯曲/阻尼全部按步长 h 连续缩放(指数拆分),与刷新率无关
+ var fricCur=Math.pow(0.988+sweep*0.009,h);
+ var fricOld=Math.pow(0.986,h);
+ var sp=Math.hypot(cur.vx,cur.vy);
+ if(sp>0.1){var curl=cur.spin*0.02*(1-sweep*0.7)*h,px=-cur.vy/sp,py=cur.vx/sp;
+  cur.vx+=px*curl*sp;cur.vy+=py*curl*sp}
+ all.forEach(function(s){
+  var f=(s===cur)?fricCur:fricOld;s.vx*=f;s.vy*=f;
+  var v=Math.hypot(s.vx,s.vy);
+  if(v>0&&v<0.4){var damp=1-(0.4-v)*0.55*h;s.vx*=damp;s.vy*=damp;
+   if(Math.hypot(s.vx,s.vy)<0.03){s.vx=0;s.vy=0}}
+  s.x+=s.vx*h;s.y+=s.vy*h;clampWalls(s,true)});
+ resolveCollisions(all,true);
+ sweep*=Math.pow(0.97,h);if(sweep<0.01)sweep=0;
+ var allStopped=all.every(function(s){return Math.hypot(s.vx,s.vy)<0.05});
+ if(allStopped){all.forEach(function(s){s.vx=0;s.vy=0});resolveCollisions(all,false);cur.moving=false;settle();return false}
+ return true}
+var stoneGrad=null;
+function drawStone(s,color){
+ var x=(s.px===undefined)?s.x:s.px+(s.x-s.px)*renderAlpha;
+ var y=(s.py===undefined)?s.y:s.py+(s.y-s.py)*renderAlpha;
+ ctx.save();ctx.translate(x,y);
+ ctx.fillStyle='rgba(0,0,0,.20)';ctx.beginPath();ctx.ellipse(0,s.r*0.72,s.r*0.92,s.r*0.34,0,0,7);ctx.fill();
+ if(!stoneGrad){stoneGrad=ctx.createRadialGradient(-5,-6,2,0,0,16);stoneGrad.addColorStop(0,'#ffffff');stoneGrad.addColorStop(1,'#9db8c8')}
+ ctx.fillStyle=stoneGrad;ctx.beginPath();ctx.arc(0,0,s.r,0,7);ctx.fill();
+ ctx.fillStyle=color;ctx.beginPath();ctx.arc(0,0,s.r*0.55,0,7);ctx.fill();
+ ctx.strokeStyle='rgba(0,0,0,.25)';ctx.beginPath();ctx.arc(0,0,s.r*0.55,0,7);ctx.stroke();
+ ctx.fillStyle='rgba(255,255,255,.85)';ctx.fillRect(-8,-2.5,16,5);
+ ctx.restore()}
+function draw(){ctx.clearRect(0,0,W,H);ctx.strokeStyle='rgba(70,140,200,.35)';ctx.lineWidth=2;
+ [105,75,48,28].forEach(function(r,i){ctx.fillStyle=['rgba(66,165,245,.25)','rgba(255,255,255,.5)','rgba(239,83,80,.35)','rgba(255,255,255,.7)'][i];ctx.beginPath();ctx.arc(house.x,house.y,r,0,7);ctx.fill();ctx.stroke()});
+ ctx.fillStyle='#c62828';ctx.beginPath();ctx.arc(house.x,house.y,4,0,7);ctx.fill();
+ // 得分区分数：虚影大字融入冰面（半透明+柔光，无白底圆标）
+ ctx.save();ctx.textAlign='center';ctx.textBaseline='middle';
+ // 各在自己颜色环带居中：2上(环75-105→90)，4左(48-75→61.5)，7右(28-48→38)，10圆心
+ [[0,-90,'2'],[-61.5,0,'4'],[38,0,'7'],[0,0,'10']].forEach(function(L){
+  ctx.save();ctx.translate(house.x+L[0],house.y+L[1]);
+  ctx.font='700 22px -apple-system,"PingFang SC","Microsoft YaHei",sans-serif';
+  ctx.shadowColor='rgba(0,0,0,.28)';ctx.shadowBlur=10;
+  ctx.fillStyle='rgba(0,0,0,.30)';ctx.fillText(L[2],0,0.5);
+  ctx.shadowBlur=4;ctx.fillStyle='rgba(0,0,0,.16)';ctx.fillText(L[2],0,0.5);
+  ctx.restore()});
+ ctx.restore();
+ ctx.strokeStyle='rgba(70,140,200,.4)';ctx.beginPath();ctx.moveTo(0,house.y);ctx.lineTo(W,house.y);ctx.moveTo(house.x,0);ctx.lineTo(house.x,H);ctx.stroke();
+ ctx.strokeStyle='rgba(255,255,255,.8)';ctx.lineWidth=3;ctx.beginPath();ctx.moveTo(30,start.y+30);ctx.lineTo(W-30,start.y+30);ctx.stroke();
+ trail.forEach(function(t){ctx.fillStyle='rgba(255,255,255,'+t.a+')';ctx.beginPath();ctx.arc(t.x,t.y,10,0,7);ctx.fill();t.a-=0.03*frameDt});
+ trail=trail.filter(function(t){return t.a>0});
+ stones.forEach(function(s){drawStone(s,s.team===0?'#c62828':'#1565c0')});
+ if(cur){drawStone(cur,cur.team===0?'#c62828':'#1565c0');
+  if(!cur.moving&&!over){ctx.strokeStyle='rgba(198,40,40,.8)';ctx.lineWidth=2;ctx.setLineDash([6,6]);ctx.beginPath();ctx.moveTo(cur.x,cur.y);ctx.lineTo(target.x,target.y);ctx.stroke();ctx.setLineDash([]);
+   ctx.strokeStyle='#c62828';ctx.lineWidth=3;ctx.beginPath();ctx.moveTo(target.x-12,target.y);ctx.lineTo(target.x+12,target.y);ctx.moveTo(target.x,target.y-12);ctx.lineTo(target.x,target.y+12);ctx.stroke()}}drawWin()}
+// 结束庆祝：屏幕中间大金色字 + 文字两边礼花
+function burst(x,y){var cols=['#ffd700','#ff5252','#40c4ff','#69f0ae','#ff80ab','#fff176','#b388ff'];
+ for(var i=0;i<42;i++){var a=Math.random()*6.283,sp=1.2+Math.random()*3.6;
+  fireworks.push({x:x,y:y,vx:Math.cos(a)*sp,vy:Math.sin(a)*sp-1.2,life:1,decay:0.008+Math.random()*0.012,c:cols[i%cols.length],r:1.6+Math.random()*2.2})}}
+function drawWin(){if(!over||!winText)return;
+ // 半透明幕布
+ ctx.fillStyle='rgba(6,24,48,.45)';ctx.fillRect(0,0,W,H);
+ var cx=W/2,cy=H/2-20;
+ // 两边礼花：定时在文字左右交替绽放
+ fwTimer-=frameDt;if(fwTimer<=0){burst(62+Math.random()*36,cy-70+Math.random()*140);burst(W-62-Math.random()*36,cy-70+Math.random()*140);fwTimer=34}
+ fireworks=fireworks.filter(function(p){return p.life>0});
+ fireworks.forEach(function(p){p.x+=p.vx*frameDt;p.y+=p.vy*frameDt;p.vy+=0.045*frameDt;p.vx*=Math.pow(0.985,frameDt);p.vy*=Math.pow(0.99,frameDt);p.life-=p.decay*frameDt;
+  ctx.save();ctx.globalAlpha=Math.max(0,p.life);ctx.fillStyle=p.c;ctx.shadowColor=p.c;ctx.shadowBlur=8;
+  ctx.beginPath();ctx.arc(p.x,p.y,p.r,0,7);ctx.fill();ctx.restore()});
+ // 喜庆大字：红描边金字 + 楷体/隶书，入场缩放 + 呼吸光晕
+ var t=Math.min(1,(Date.now()-winAt)/450),ease=1-Math.pow(1-t,3),scale=0.6+0.4*ease;
+ var pulse=1+Math.sin(Date.now()/280)*0.02;
+ ctx.save();ctx.translate(cx,cy);ctx.scale(scale*pulse,scale*pulse);
+ ctx.textAlign='center';ctx.textBaseline='middle';
+ var bw=340,bh=104;
+ // 上方小字：恭喜
+ ctx.font='700 19px "STKaiti","KaiTi","楷体","STLiti","LiSu","隶书",serif';
+ ctx.fillStyle='#ffe082';ctx.shadowColor='rgba(255,180,0,.8)';ctx.shadowBlur=8;
+ ctx.fillText('✦ 恭 喜 ✦',0,-bh/2-24);ctx.shadowBlur=0;
+ // 主字：隶书/楷体系，红色双描边 + 金色渐变填充
+ ctx.font='900 56px "STLiti","LiSu","隶书","STKaiti","KaiTi","楷体","STXingkai","华文行楷",serif';
+ var g=ctx.createLinearGradient(0,-34,0,34);g.addColorStop(0,'#fffde7');g.addColorStop(0.35,'#ffe082');g.addColorStop(0.6,'#ffd700');g.addColorStop(0.85,'#ffb300');g.addColorStop(1,'#ff8f00');
+ ctx.shadowColor='rgba(120,0,0,.9)';ctx.shadowBlur=10;ctx.shadowOffsetY=3;
+ ctx.lineJoin='round';ctx.lineWidth=11;ctx.strokeStyle='#7f0000';ctx.strokeText(winText,0,2);
+ ctx.shadowBlur=18;ctx.shadowColor='rgba(255,180,0,.95)';ctx.shadowOffsetY=0;
+ ctx.lineWidth=6;ctx.strokeStyle='#c62828';ctx.strokeText(winText,0,2);
+ ctx.fillStyle=g;ctx.fillText(winText,0,2);
+ // 字面高光
+ ctx.shadowBlur=0;ctx.globalAlpha=0.35;ctx.fillStyle='#fff';
+ ctx.save();ctx.beginPath();ctx.rect(-bw/2,-bh/2,bw,26);ctx.clip();ctx.fillText(winText,0,2);ctx.restore();ctx.globalAlpha=1;
+ // 下方比分：金字楷体
+ ctx.fillStyle='#ffe082';ctx.shadowColor='rgba(0,0,0,.55)';ctx.shadowBlur=6;
+ ctx.font='700 21px "STKaiti","KaiTi","楷体","STLiti","LiSu","隶书",serif';
+ ctx.fillText('红队 '+scores[0]+' : '+scores[1]+' 蓝队',0,bh/2+30);
+ ctx.restore()}
+function loop(ts){requestAnimationFrame(loop);
+ if(!lastT)lastT=ts;var dt=(ts-lastT)/1000;lastT=ts;
+ if(dt>0.1)dt=0.1;if(dt<0)dt=0; // 切后台回来钳制,防跳帧
+ frameDt=dt*60; // 以 1/60 帧为单位的真实帧时长
+ if(charging){power+=powDir*0.333*frameDt; // 蓄力速度与刷新率无关(满格约5秒)
+  if(power>=100){power=200-power;powDir=-1}if(power<=0){power=-power;powDir=1}}
+ if(cur&&cur.moving){acc+=frameDt;var guard=0;
+  while(acc>=STEP&&guard<48){var all=stones.concat([cur]);
+   all.forEach(function(s){s.px=s.x;s.py=s.y}); // 插值起点=本步开始位置
+   var alive=physicsStep(STEP);acc-=STEP;guard++;
+   if(!alive||!cur||!cur.moving){acc=0;break}}
+  renderAlpha=(cur&&cur.moving)?Math.min(1,acc/STEP):1}
+ else{acc=0;renderAlpha=1}
+ hud();draw()}
+function pos(e){var r=cv.getBoundingClientRect();return{x:(e.clientX-r.left)*W/r.width,y:(e.clientY-r.top)*H/r.height}}
+cv.addEventListener('pointerdown',function(e){var p=pos(e);if(cur&&cur.moving){lastSweep=p;return}if(over)return;target=p;charging=true;power=0;powDir=1;hud()});
+cv.addEventListener('pointermove',function(e){var p=pos(e);
+ if(cur&&cur.moving){if(lastSweep){var d=Math.hypot(p.x-lastSweep.x,p.y-lastSweep.y),ahead=Math.hypot(p.x-cur.x,p.y-(cur.y-40));
+  if(ahead<150){sweep=Math.min(1,sweep+d/120);trail.push({x:p.x,y:p.y,a:0.7})}lastSweep=p}return}
+ if(charging){target=p;hud()}});
+function release(){if(cur&&cur.moving){lastSweep=null;return}if(charging){charging=false;shoot()}}
+cv.addEventListener('pointerup',release);cv.addEventListener('pointercancel',release);
+var btn=$('chargeBtn');
+btn.addEventListener('pointerdown',function(e){e.preventDefault();if(!over&&cur&&!cur.moving){charging=true;power=0;powDir=1}});
+btn.addEventListener('pointerup',release);btn.addEventListener('pointercancel',release);
+document.addEventListener('keydown',function(e){if(e.code==='Space'&&!charging&&cur&&!cur.moving&&!over){e.preventDefault();charging=true;power=0;powDir=1}
+ if(e.key==='ArrowLeft')target.x-=8;if(e.key==='ArrowRight')target.x+=8;if(e.key==='ArrowUp')target.y-=8;if(e.key==='ArrowDown')target.y+=8});
+document.addEventListener('keyup',function(e){if(e.code==='Space')release()});
+$('spin').addEventListener('input',hud);$('restart').addEventListener('click',reset);
+reset();requestAnimationFrame(loop);
+</script></body></html>
